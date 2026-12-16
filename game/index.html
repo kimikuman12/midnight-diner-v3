@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MIDNIGHT DINER v3 — spot what the dark swapped</title>
+<style>
+ body{margin:0;background:#fff3d6;font-family:Verdana,system-ui,sans-serif;color:#173f5f;text-align:center}
+ h1{font-size:22px;margin:10px 0 2px;letter-spacing:1px} p{margin:2px 0 8px;font-size:14px}
+ #hud{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:6px}
+ .pill{background:#173f5f;color:#fff;border-radius:999px;padding:7px 16px;font-weight:700;font-size:14px}
+ .pill.red{background:#e63946}.pill.gold{background:#f4b41a;color:#173f5f}
+ button,select{font:700 14px Verdana,sans-serif;border:3px solid #173f5f;border-radius:999px;
+  background:#fff;padding:6px 16px;cursor:pointer;color:#173f5f}
+ button:hover{background:#ffe9c4}
+ canvas{width:min(1280px,98vw);height:auto;border:5px solid #173f5f;border-radius:12px;background:#fff3d6;cursor:pointer}
+ #msg{font-weight:700;min-height:22px;margin:6px}
+</style></head><body>
+<h1>🌙 MIDNIGHT DINER v3 🚂</h1>
+<p>The dark swapped <b>9 things</b> in this diner car. Click each difference — in either panel — before dawn!</p>
+<div id="hud">
+ <span class="pill" id="carPill"></span><span class="pill red" id="foundPill"></span>
+ <span class="pill" id="timePill"></span><span class="pill gold" id="scorePill"></span>
+ <span class="pill" id="rankPill"></span>
+ <button id="hintBtn">🐾 Hint (3)</button>
+ <select id="carSel" aria-label="Choose car"></select>
+ <button id="nextBtn">Next car →</button>
+</div>
+<canvas id="cv" width="1280" height="720"></canvas>
+<div id="msg"></div>
+<p id="collect"></p>
+<script>
+"use strict";
+// ---- data tables: 12 cars, 96 dishes, 48 passengers, 12 ranks ----
+const CARS=[["Soup Sleeper",150],["Pancake Parlor",145],["Noodle Nights",140],["Berry Berth",135],
+["Curry Coach",130],["Pizza Platform",125],["Sushi Siding",120],["Taco Tunnel",115],
+["Waffle Wagon",110],["Ramen Ridge",105],["Dumpling Depot",100],["Dawn Diner",90]]
+ .map(([name,seconds])=>({name,seconds,swaps:9}));
+const BASES=["Tomato Soup","Pancake Stack","Noodle Bowl","Berry Tart","Curry Rice","Pizza Slice",
+"Sushi Set","Taco Plate","Waffle","Ramen","Dumplings","Cocoa Mug"];
+const STYLES=["Moonlit","Conductor's","Starlight","Velvet","Ember-Free","Honeyed","Smoky","Dawn"];
+const DISHES=BASES.flatMap((b,bi)=>STYLES.map(s=>({name:s+" "+b,car:CARS[bi].name})));
+const GIVEN=["Ada","Bram","Cleo","Dario","Esme","Felix","Greta","Hugo","Ines","Jonas","Kira","Leo","Mina","Nils","Opal","Piotr"];
+const FAMILY=["Vale","Okafor","Lindqvist"], HATS=["cap","tall hat","bow","chef hat","scarf"];
+const PASSENGERS=GIVEN.flatMap((g,gi)=>FAMILY.map((f,fi)=>({name:g+" "+f,hat:HATS[(gi+fi)%5],
+ favourite:DISHES[(gi*3+fi)%96].name})));
+const RANKS=["Dishwasher","Porter","Steward","Waiter","Cook","Chef","Conductor","Captain",
+"Maitre D","Night Owl","Dawn Legend","Grand Conductor"];
+console.assert(CARS.length===12&&DISHES.length===96&&PASSENGERS.length===48&&RANKS.length===12,"counts");
+
+// ---- the nine swaps (panel-local coordinates, panel is 624x636) ----
+const SWAPS=[
+ {x:312,y:298,label:"the middle lamp changed colour"},
+ {x:442,y:332,label:"the picture changed scene"},
+ {x:452,y:432,label:"a passenger's hat was swapped"},
+ {x:164,y:504,label:"a dish changed colour"},
+ {x:548,y:52,label:"the sun became the moon"},
+ {x:400,y:220,label:"a jar changed colour"},
+ {x:312,y:352,label:"the clock hands moved"},
+ {x:140,y:440,label:"the plant's flowers changed"},
+ {x:67,y:605,label:"the luggage stripe changed"},
+];
+const PAL=["#e63946","#f4842c","#f4b41a","#2a9d8f","#118ab2","#7b5ea7","#ef6aa5","#5aa469","#e76f51","#4361ee"];
+const cv=document.getElementById("cv"), ctx=cv.getContext("2d");
+let car=0, found=new Set(), score=0, hints=3, timeLeft=150, timer=null, hintAt=null, totalFound=0;
+const $=id=>document.getElementById(id);
+const rank=()=>RANKS[Math.min(11,Math.floor(totalFound/9))];
+
+function circ(x,y,r,c){ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();}
+function ell(x,y,rx,ry,c){ctx.fillStyle=c;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,7);ctx.fill();}
+function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h);}
+function tri(x1,y1,x2,y2,x3,y3,c){ctx.fillStyle=c;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.lineTo(x3,y3);ctx.fill();}
+function line(x1,y1,x2,y2,c,w){ctx.strokeStyle=c;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
+
+function passenger(x,y,skin,hat,hatCol,body){
+ rect(x-34,y+34,68,58,body);rect(x-34,y+34,68,10,"#fff");circ(x,y,32,skin);
+ circ(x-11,y-2,4,"#22223b");circ(x+11,y-2,4,"#22223b");circ(x-20,y+10,7,"#ffb3a7");circ(x+20,y+10,7,"#ffb3a7");
+ line(x-8,y+13,x,y+18,"#9d3b47",4);line(x,y+18,x+8,y+13,"#9d3b47",4);
+ if(hat==="cap"){ell(x,y-24,34,16,hatCol);rect(x-40,y-26,80,8,hatCol);}
+ if(hat==="tall"){rect(x-20,y-68,40,44,hatCol);rect(x-34,y-26,68,9,hatCol);rect(x-20,y-38,40,9,"#f4b41a");}
+ if(hat==="bow"){tri(x,y-34,x-30,y-50,x-30,y-18,hatCol);tri(x,y-34,x+30,y-50,x+30,y-18,hatCol);circ(x,y-34,9,"#f4b41a");}
+ if(hat==="chef"){circ(x-16,y-34,17,"#fff");circ(x+16,y-34,17,"#fff");circ(x,y-46,19,"#fff");rect(x-28,y-30,56,12,hatCol);}
+}
+function cat(x,y){ // small conductor cat, inside the panel
+ tri(x-26,y-18,x-30,y-46,x-6,y-30,"#f4842c");tri(x+26,y-18,x+30,y-46,x+6,y-30,"#f4842c");
+ circ(x,y,30,"#f6a44a");ell(x,y+12,16,11,"#fff3d6");circ(x-11,y-4,4,"#22223b");circ(x+11,y-4,4,"#22223b");
+ tri(x-5,y+5,x+5,y+5,x,y+11,"#e63946");rect(x-24,y-42,48,16,"#173f5f");rect(x-30,y-28,60,7,"#173f5f");
+ circ(x,y-34,6,"#f4b41a");rect(x-22,y+26,44,34,"#e63946");circ(x,y+40,6,"#f4b41a");
+}
+function dish(x,y,col,top){ell(x,y,42,15,"#fff");ell(x,y-3,34,12,col);
+ circ(x-12,y-9,9,top);circ(x+8,y-12,11,top);circ(x+20,y-7,7,"#5aa469");
+ line(x-16,y-22,x-12,y-34,"#9ad1d4",4);line(x+4,y-24,x+8,y-36,"#9ad1d4",4);}
+function jar(x,y,col,label){rect(x,y,36,50,col);rect(x+3,y-9,30,10,"#8a5a33");
+ rect(x+6,y+14,24,20,"#fff8e6");circ(x+18,y+24,7,label);}
+function lamp(x,y,col){line(x,y-38,x,y,"#8a5a33",4);tri(x-34,y+26,x+34,y+26,x,y-6,col);circ(x,y+30,11,"#ffe9a8");}
+function plant(x,y,flower){tri(x-24,y+34,x+24,y+34,x+15,y+70,"#c65d3b");tri(x-24,y+34,x-15,y+70,x+15,y+70,"#c65d3b");
+ [[-18,-10],[0,-24],[18,-10],[-10,4],[10,4]].forEach(([dx,dy])=>ell(x+dx,y+dy,11,17,"#2f9e5f"));
+ circ(x-16,y-22,8,flower);circ(x+14,y-30,8,flower);circ(x,y-8,7,"#fff");}
+function picture(x,y,kind){rect(x,y,84,64,"#8a5a33");rect(x+6,y+6,72,52,"#bfe8f5");
+ if(kind===0){tri(x+10,y+52,x+34,y+18,x+58,y+52,"#2a9d8f");tri(x+38,y+52,x+58,y+26,x+74,y+52,"#173f5f");circ(x+62,y+16,9,"#f4b41a");}
+ if(kind===1){circ(x+42,y+30,20,"#f4842c");ell(x+42,y+52,34,9,"#118ab2");}
+ if(kind===2){rect(x+16,y+34,52,18,"#e63946");circ(x+28,y+54,8,"#22223b");circ(x+58,y+54,8,"#22223b");rect(x+26,y+20,30,15,"#f4b41a");}
+ if(kind===3){circ(x+30,y+26,14,"#ef6aa5");circ(x+54,y+26,14,"#7b5ea7");line(x+42,y+38,x+42,y+54,"#2f9e5f",5);}}
+
+function panel(ox,oy,swapped){
+ const X=v=>ox+v, Y=v=>oy+v;
+ rect(ox,oy,624,636,"#fff3d6");
+ for(let i=0;i<8;i++)rect(ox,oy+i*80,624,40,i%2?"#ffe9c4":"#fff6df");
+ for(let r=0;r<10;r++)for(let c=0;c<16;c++)circ(X(22+c*40+(r%2)*18),Y(150+r*48),4,PAL[(r+c)%10]);
+ ["#ffd9a0","#ffe3b3","#cdeef7","#a8dff0","#8fd3ea","#7cc7e4"].forEach((c,i)=>rect(X(10),Y(10+i*20),604,20,c));
+ for(let i=0;i<4;i++){const wx=X(16+i*150);
+  tri(wx,Y(128),wx+70,Y(52),wx+140,Y(128),i%2?"#5aa469":"#2a9d8f");
+  circ(wx+34,Y(42),7,"#fff");circ(wx+52,Y(36),9,"#fff");circ(wx+70,Y(42),7,"#fff");
+  ctx.strokeStyle="#8a5a33";ctx.lineWidth=7;ctx.strokeRect(wx,Y(12),140,116);rect(wx+66,Y(12),7,116,"#8a5a33");
+  tri(wx,Y(12),wx+34,Y(12),wx,Y(86),"#e63946");tri(wx+140,Y(12),wx+106,Y(12),wx+140,Y(86),"#e63946");}
+ if(swapped){circ(X(548),Y(52),24,"#f7ead1");circ(X(560),Y(44),20,"#ffd9a0");}
+ else{circ(X(548),Y(52),24,"#f4b41a");for(let k=0;k<8;k++){const a=k*Math.PI/4;
+  line(X(548)+Math.cos(a)*30,Y(52)+Math.sin(a)*30,X(548)+Math.cos(a)*40,Y(52)+Math.sin(a)*40,"#f4842c",5);}}
+ for(let i=0;i<16;i++)tri(X(14+i*38),Y(134),X(48+i*38),Y(134),X(31+i*38),Y(160),PAL[i%10]);
+ rect(X(14),Y(166),158,118,"#173f5f");ctx.strokeStyle="#f4b41a";ctx.lineWidth=5;ctx.strokeRect(X(14),Y(166),158,118);
+ ctx.fillStyle="#f4b41a";ctx.font="bold 24px Verdana";ctx.textAlign="center";ctx.fillText("MENU",X(93),Y(196));
+ for(let r=0;r<4;r++){circ(X(38),Y(212+r*18),7,PAL[r*2]);rect(X(54),Y(208+r*18),72-(r%2)*18,7,"#fff");}
+ for(let s=0;s<2;s++){const sy=Y(196+s*72);rect(X(190),sy+52,420,10,"#8a5a33");
+  for(let i=0;i<9;i++){let col=PAL[(i+s*3)%10];
+   if(s===0&&i===4)col=swapped?"#7b5ea7":"#f4b41a";
+   jar(X(198+i*46),sy,col,PAL[(i+5)%10]);}}
+ picture(X(18),Y(300),0);picture(X(150),Y(300),3);
+ picture(X(400),Y(300),swapped?1:2);picture(X(522),Y(300),0);
+ lamp(X(120),Y(286),"#f4842c");lamp(X(312),Y(286),swapped?"#118ab2":"#e63946");lamp(X(504),Y(286),"#ef6aa5");
+ circ(X(312),Y(352),36,"#fff");ctx.strokeStyle="#173f5f";ctx.lineWidth=7;
+ ctx.beginPath();ctx.arc(X(312),Y(352),36,0,7);ctx.stroke();
+ line(X(312),Y(352),X(312),Y(330),"#e63946",6);
+ if(swapped)line(X(312),Y(352),X(292),Y(364),"#173f5f",6);else line(X(312),Y(352),X(332),Y(364),"#173f5f",6);
+ circ(X(312),Y(352),6,"#f4b41a");
+ passenger(X(78),Y(448),"#ffd9b3","cap","#118ab2","#2a9d8f");
+ passenger(X(212),Y(448),"#c68642","bow","#ef6aa5","#f4b41a");
+ if(swapped)passenger(X(452),Y(448),"#8d5524","bow","#e63946","#7b5ea7");
+ else passenger(X(452),Y(448),"#8d5524","tall","#173f5f","#7b5ea7");
+ passenger(X(562),Y(448),"#ffe0bd","chef","#e63946","#118ab2");
+ cat(X(330),Y(452));
+ plant(X(140),Y(452),swapped?"#7b5ea7":"#e63946");plant(X(510),Y(452),"#f4842c");
+ rect(X(8),Y(516),608,58,"#c97b4a");rect(X(8),Y(516),608,12,"#8a5a33");
+ for(let i=0;i<6;i++){const dx=X(62+i*102);
+  dish(dx,Y(510),swapped&&i===1?"#2f9e5f":PAL[(i*3)%10],PAL[(i*3+4)%10]);
+  rect(dx+34,Y(500),22,18,PAL[(i+2)%10]);}
+ for(let r=0;r<2;r++)for(let c=0;c<16;c++)rect(X(c*39),Y(574+r*31),39,31,(r+c)%2?"#ffd9a0":"#fff8e6");
+ rect(X(24),Y(582),86,46,"#118ab2");rect(X(24),Y(598),86,12,swapped?"#e63946":"#f4b41a");
+ ctx.strokeStyle="#173f5f";ctx.lineWidth=4;ctx.strokeRect(X(24),Y(582),86,46);rect(X(52),Y(570),30,14,"#8a5a33");
+ rect(X(512),Y(582),86,46,"#ef6aa5");rect(X(512),Y(598),86,12,"#fff");
+ ctx.strokeRect(X(512),Y(582),86,46);rect(X(540),Y(570),30,14,"#8a5a33");
+ for(let i=0;i<4;i++){const sx=X(170+i*96);ell(sx,Y(592),30,11,PAL[i*2+1]);rect(sx-5,Y(600),10,26,"#8a5a33");}
+ ctx.strokeStyle="#173f5f";ctx.lineWidth=6;ctx.strokeRect(ox,oy,624,636);
+}
+function draw(){
+ rect(0,0,1280,720,"#fff3d6");
+ ctx.fillStyle="#173f5f";ctx.font="bold 30px Verdana";ctx.textAlign="left";
+ ctx.fillText("MIDNIGHT DINER v3",18,44);
+ ctx.textAlign="center";ctx.fillText(CARS[car].name.toUpperCase()+" — SAME CAR, NINE SWAPS",700,44);
+ panel(8,76,false);panel(648,76,true);
+ for(const i of found)for(const ox of [8,648]){
+  ctx.strokeStyle="#e63946";ctx.lineWidth=9;ctx.beginPath();
+  ctx.arc(ox+SWAPS[i].x,76+SWAPS[i].y,52,0,7);ctx.stroke();
+  circ(ox+SWAPS[i].x+44,76+SWAPS[i].y-44,17,"#2f9e5f");
+  line(ox+SWAPS[i].x+35,76+SWAPS[i].y-44,ox+SWAPS[i].x+42,76+SWAPS[i].y-36,"#fff",6);
+  line(ox+SWAPS[i].x+42,76+SWAPS[i].y-36,ox+SWAPS[i].x+54,76+SWAPS[i].y-53,"#fff",6);}
+ if(hintAt!==null){const s=SWAPS[hintAt];
+  ctx.strokeStyle="#f4842c";ctx.lineWidth=6;ctx.setLineDash([12,9]);
+  ctx.beginPath();ctx.arc(648+s.x,76+s.y,64,0,7);ctx.stroke();ctx.setLineDash([]);}
+}
+function hud(){
+ $("carPill").textContent="🚂 Car "+(car+1)+"/12 · "+CARS[car].name;
+ $("foundPill").textContent="🔍 "+found.size+" OF 9";
+ $("timePill").textContent="⏰ "+Math.floor(timeLeft/60)+":"+String(timeLeft%60).padStart(2,"0");
+ $("scorePill").textContent="⭐ Score "+score;
+ $("rankPill").textContent="🎖 Rank: "+rank();
+ $("hintBtn").textContent="🐾 Hint ("+hints+")";
+ const dish=DISHES[(car*8+found.size)%96], p=PASSENGERS[(car*4+found.size)%48];
+ $("collect").textContent="🍽 Now serving "+dish.name+" · 😊 "+p.name+" ("+p.hat+") loves "+p.favourite+
+  " · Collect all 96 dishes and meet 48 passengers across 12 cars.";
+}
+function startCar(n){
+ car=((n%12)+12)%12;found=new Set();hints=3;hintAt=null;timeLeft=CARS[car].seconds;
+ $("carSel").value=String(car);
+ $("msg").textContent="Car "+(car+1)+": "+CARS[car].name+" — find 9 swaps before dawn!";
+ clearInterval(timer);
+ timer=setInterval(()=>{timeLeft--;if(timeLeft<=0){timeLeft=0;clearInterval(timer);
+   $("msg").textContent="🌅 Dawn! You found "+found.size+" of 9. Try the next car.";}hud();},1000);
+ draw();hud();
+}
+cv.addEventListener("click",e=>{
+ const r=cv.getBoundingClientRect();
+ const px=(e.clientX-r.left)*1280/r.width, py=(e.clientY-r.top)*720/r.height;
+ const ox=px<640?8:648, lx=px-ox, ly=py-76;
+ let best=-1,bd=1e9;
+ SWAPS.forEach((s,i)=>{const d=Math.hypot(lx-s.x,ly-s.y);if(d<bd){bd=d;best=i;}});
+ if(bd<=58&&!found.has(best)){
+  found.add(best);totalFound++;score+=100+timeLeft;hintAt=null;
+  $("msg").textContent="✅ Found: "+SWAPS[best].label+"! ("+found.size+"/9)";
+  if(found.size===9){clearInterval(timer);score+=250;
+   $("msg").textContent="🏆 Car cleared! All 9 swaps found. Rank: "+rank()+". Next car →";}
+ }else if(bd<=58){$("msg").textContent="Already ringed that one.";}
+ else{score=Math.max(0,score-25);timeLeft=Math.max(0,timeLeft-3);
+  $("msg").textContent="❌ Not a swap — the dark giggles. −3 seconds.";}
+ draw();hud();
+});
+$("hintBtn").onclick=()=>{
+ const left=SWAPS.map((_,i)=>i).filter(i=>!found.has(i));
+ if(!left.length||hints<=0){$("msg").textContent=hints<=0?"No paw hints left in this car.":"All found!";return;}
+ hints--;hintAt=left[0];score=Math.max(0,score-40);
+ $("msg").textContent="🐾 The conductor cat paws at a dashed ring…";draw();hud();
+};
+$("nextBtn").onclick=()=>startCar(car+1);
+CARS.forEach((c,i)=>{const o=document.createElement("option");o.value=i;
+ o.textContent=(i+1)+". "+c.name;$("carSel").appendChild(o);});
+$("carSel").onchange=e=>startCar(Number(e.target.value));
+startCar(0);
+</script></body></html>
